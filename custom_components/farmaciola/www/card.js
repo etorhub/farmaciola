@@ -19,6 +19,20 @@ const CARD_CSS = `
   padding: 7px 14px; font-size: 1.125rem; color: var(--primary-text-color); outline: none;
 }
 .search:focus { border-color: var(--primary-color); }
+.cab-tabs { display: flex; gap: 6px; margin-bottom: 10px; flex-wrap: wrap; }
+.cab-tab {
+  display: inline-flex; align-items: center; gap: 4px; cursor: pointer;
+  background: var(--secondary-background-color); color: var(--primary-text-color);
+  border: 1.5px solid var(--divider-color); border-radius: 999px;
+  padding: 4px 12px; font-size: 0.9rem; font-weight: 600; white-space: nowrap;
+}
+.cab-tab.active { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
+.cab-tab ha-icon { --mdc-icon-size: 16px; }
+.cab-badge {
+  display: inline-block; font-size: 0.75rem; font-weight: 600; margin-left: 6px;
+  padding: 1px 6px; border-radius: 999px;
+  background: color-mix(in srgb, var(--primary-color) 15%, transparent); color: var(--primary-color);
+}
 .btn-primary {
   background: var(--primary-color); color: var(--text-primary-color);
   border: none; border-radius: 999px; padding: 7px 14px;
@@ -144,6 +158,8 @@ class FarmaciolaCard extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._medicines = [];
+    this._cabinets = [];
+    this._activeCabinet = "all";
     this._filter = "";
     this._statFilter = null;
     this._formMode = "cima";
@@ -157,7 +173,75 @@ class FarmaciolaCard extends HTMLElement {
   }
 
   setConfig(config) {
-    this._config = config;
+    this._config = config || {};
+    // Optional `farmaciola: <cabinet id>` pins the card to a single cabinet.
+    this._activeCabinet = this._config.farmaciola || "all";
+    if (this._ready) {
+      this._renderCabinets();
+      this._renderStats();
+      this._renderList();
+    }
+  }
+
+  _esc(v) {
+    return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  _pinned() {
+    return Boolean(this._config && this._config.farmaciola);
+  }
+
+  _cabinetById(id) {
+    return this._cabinets.find((c) => c.id === id);
+  }
+
+  _scoped() {
+    if (this._activeCabinet === "all") return this._medicines;
+    return this._medicines.filter((m) => m.cabinet_id === this._activeCabinet);
+  }
+
+  async _loadCabinets() {
+    try {
+      this._cabinets = await this._api("GET", "cabinets");
+    } catch {
+      this._cabinets = [];
+    }
+    if (!this._pinned() && this._activeCabinet !== "all" && !this._cabinetById(this._activeCabinet)) {
+      this._activeCabinet = "all";
+    }
+    this._renderCabinets();
+  }
+
+  _renderCabinets() {
+    const el = this.shadowRoot.getElementById("cabinets");
+    if (!el) return;
+    if (this._pinned()) {
+      el.innerHTML = "";
+      const cab = this._cabinetById(this._activeCabinet);
+      const title = this.shadowRoot.querySelector(".title");
+      if (title && cab) title.textContent = `${cab.name} 💊`;
+      return;
+    }
+    el.innerHTML = `<div class="cab-tabs">
+      <div class="cab-tab${this._activeCabinet === "all" ? " active" : ""}" data-id="all">All</div>
+      ${this._cabinets
+        .map((c) => `<div class="cab-tab${this._activeCabinet === c.id ? " active" : ""}" data-id="${this._esc(c.id)}"><ha-icon icon="${this._esc(c.icon)}"></ha-icon>${this._esc(c.name)}</div>`)
+        .join("")}
+    </div>`;
+    el.querySelectorAll(".cab-tab").forEach((t) =>
+      t.addEventListener("click", () => {
+        this._activeCabinet = t.dataset.id;
+        this._renderCabinets();
+        this._renderStats();
+        this._renderList();
+      })
+    );
+  }
+
+  _formCabinetId() {
+    if (this._form.cabinet_id && this._cabinetById(this._form.cabinet_id)) return this._form.cabinet_id;
+    if (this._activeCabinet !== "all" && this._cabinetById(this._activeCabinet)) return this._activeCabinet;
+    return this._cabinets[0]?.id;
   }
 
   static getStubConfig() {
@@ -178,6 +262,7 @@ class FarmaciolaCard extends HTMLElement {
 
   async _init() {
     this._renderShell();
+    await this._loadCabinets();
     await this._loadMedicines();
   }
 
@@ -196,7 +281,7 @@ class FarmaciolaCard extends HTMLElement {
   }
 
   _filtered() {
-    let meds = this._medicines;
+    let meds = this._scoped();
     if (this._statFilter === "expired") {
       meds = meds.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expired");
     } else if (this._statFilter === "expiring") {
@@ -251,6 +336,7 @@ class FarmaciolaCard extends HTMLElement {
             <input class="search" id="search" type="text" placeholder="Search medicines..." />
             <button class="btn-primary" id="addBtn">+ Add</button>
           </div>
+          <div id="cabinets"></div>
           <div id="stats"></div>
           <div id="list"></div>
         </div>
@@ -275,9 +361,10 @@ class FarmaciolaCard extends HTMLElement {
   _renderStats() {
     const el = this.shadowRoot.getElementById("stats");
     if (!el) return;
-    const total = this._medicines.length;
-    const expired = this._medicines.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expired").length;
-    const expiring = this._medicines.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expiring").length;
+    const scoped = this._scoped();
+    const total = scoped.length;
+    const expired = scoped.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expired").length;
+    const expiring = scoped.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expiring").length;
     const sf = this._statFilter;
     el.innerHTML = `
       <div class="stats-bar">
@@ -306,7 +393,7 @@ class FarmaciolaCard extends HTMLElement {
       ? "Expired medicines"
       : this._statFilter === "expiring"
         ? "Expiring soon (≤ 30 days)"
-        : this._medicines.length ? "All medicines" : "";
+        : this._scoped().length ? "All medicines" : "";
     const labelHtml = sectionLabel ? `<div class="section-label">${sectionLabel}</div>` : "";
     if (!meds.length) {
       list.innerHTML = labelHtml + `<div class="empty">No medicines found. <span class="link" id="addLink">Add your first one.</span></div>`;
@@ -318,7 +405,7 @@ class FarmaciolaCard extends HTMLElement {
       <div class="med-row" data-id="${m.id}">
         ${this._thumbHtml(m)}
         <div class="med-info">
-          <div class="med-name">${m.nombre || "—"}</div>
+          <div class="med-name">${m.nombre || "—"}${this._activeCabinet === "all" && this._cabinetById(m.cabinet_id) ? `<span class="cab-badge">${this._esc(this._cabinetById(m.cabinet_id).name)}</span>` : ""}</div>
           <div class="med-sub">${[m.dosis, m.laboratorio].filter(Boolean).join(" · ") || "—"}</div>
         </div>
         <div class="med-expiry" style="color:${m.no_caduca ? 'var(--secondary-text-color)' : this._expiryColor(m.fecha_caducidad)}">${m.no_caduca ? 'Sin caducidad' : this._expiryText(m.fecha_caducidad)}</div>
@@ -438,6 +525,9 @@ class FarmaciolaCard extends HTMLElement {
         }
         <div class="form-group" id="expiryRow"${this._form.no_caduca ? ' style="display:none"' : ''}><label class="form-label">Expiry date *</label><input class="form-input" id="expiry" type="month" value="${this._form.fecha_caducidad ? this._form.fecha_caducidad.substring(0, 7) : ""}" /></div>
         <div class="form-group"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size: 1rem"><input type="checkbox" id="noCaduca"${this._form.no_caduca ? ' checked' : ''}> Sin fecha de caducidad</label></div>
+        ${this._pinned() ? "" : `<div class="form-group"><label class="form-label">Cabinet</label><select class="form-input" id="mCab">${this._cabinets
+          .map((c) => `<option value="${this._esc(c.id)}"${c.id === this._formCabinetId() ? " selected" : ""}>${this._esc(c.name)}</option>`)
+          .join("")}</select></div>`}
         <div class="form-group"><label class="form-label">Notes</label><input class="form-input" id="notes" type="text" placeholder="Optional..." value="${this._form.notas || ""}" /></div>
         <div class="modal-actions">
           <button class="btn-secondary" id="cancelBtn">Cancel</button>
@@ -489,6 +579,7 @@ class FarmaciolaCard extends HTMLElement {
     noCaducaEl?.addEventListener("change", () => {
       expiryRow.style.display = noCaducaEl.checked ? "none" : "";
     });
+    ov.querySelector("#mCab")?.addEventListener("change", (e) => { this._form.cabinet_id = e.target.value; });
     ov.querySelector("#saveBtn").addEventListener("click", () => this._save(editing));
   }
 
@@ -537,10 +628,11 @@ class FarmaciolaCard extends HTMLElement {
     if (!noCaduca && !expiryVal) { alert("Indica la fecha de caducidad o marca 'Sin fecha de caducidad'"); return; }
     const fecha_caducidad = noCaduca ? null : expiryVal + "-01";
     const notas = ov.querySelector("#notes")?.value || "";
+    const cabinet_id = ov.querySelector("#mCab")?.value || this._formCabinetId();
     let body;
     if (this._formMode === "cima") {
       if (!this._form.nregistro && !editing) { alert("Please select a medicine from CIMA"); return; }
-      body = { ...this._form, fecha_caducidad, no_caduca: noCaduca, notas };
+      body = { ...this._form, fecha_caducidad, no_caduca: noCaduca, notas, cabinet_id };
     } else {
       const nombre = ov.querySelector("#mName")?.value?.trim();
       if (!nombre) { alert("Name is required"); return; }
@@ -552,6 +644,7 @@ class FarmaciolaCard extends HTMLElement {
         fecha_caducidad,
         no_caduca: noCaduca,
         notas,
+        cabinet_id,
       };
       const file = ov.querySelector("#mPhoto")?.files?.[0];
       if (file) body.foto_manual = await this._toBase64(file);
@@ -560,7 +653,7 @@ class FarmaciolaCard extends HTMLElement {
       if (editing) {
         await this._api("PUT", `medicines/${editing.id}`, body);
       } else {
-        await this._api("POST", "medicines", body);
+        await this._api("POST", `cabinets/${cabinet_id}/medicines`, body);
       }
       this._closeModal();
       await this._loadMedicines();

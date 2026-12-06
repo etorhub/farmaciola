@@ -1,6 +1,10 @@
 from unittest.mock import AsyncMock, MagicMock
 
 from custom_components.farmaciola.api import (
+    CabinetMedicinesView,
+    CabinetsOrderView,
+    CabinetsView,
+    CabinetView,
     CimaDetailView,
     CimaSearchView,
     MedicineView,
@@ -8,6 +12,7 @@ from custom_components.farmaciola.api import (
     NotificationSettingsView,
 )
 from custom_components.farmaciola.const import DEFAULT_NOTIFICATION_SETTINGS, DOMAIN
+from custom_components.farmaciola.storage import NotFoundError, StorageError
 
 
 def make_request(
@@ -54,7 +59,14 @@ async def test_medicines_get_returns_list():
     self.json.assert_called_once_with([{"id": "1", "nombre": "Aspirina"}])
 
 
-async def test_medicines_post_valid_json():
+async def test_medicines_view_has_no_post():
+    assert not hasattr(MedicinesView, "post")
+
+
+# --- CabinetMedicinesView ---
+
+
+async def test_cabinet_medicines_post_valid_json():
     storage = MagicMock()
     storage.add_medicine = AsyncMock(return_value="new-id")
     storage.get_by_id.return_value = {"id": "new-id", "nombre": "Test"}
@@ -62,23 +74,226 @@ async def test_medicines_post_valid_json():
     request.json = AsyncMock(return_value={"nombre": "Test"})
     self = MagicMock()
 
-    await MedicinesView.post(self, request)
+    await CabinetMedicinesView.post(self, request, "cab-1")
 
-    storage.add_medicine.assert_awaited_once_with({"nombre": "Test"})
+    storage.add_medicine.assert_awaited_once_with(
+        {"nombre": "Test"}, cabinet_id="cab-1"
+    )
     self.json.assert_called_once_with(
         {"id": "new-id", "nombre": "Test"}, status_code=201
     )
 
 
-async def test_medicines_post_invalid_json():
+async def test_cabinet_medicines_post_invalid_json():
     storage = MagicMock()
     request = make_request(storage=storage)
     request.json = AsyncMock(side_effect=Exception("bad json"))
     self = MagicMock()
 
-    await MedicinesView.post(self, request)
+    await CabinetMedicinesView.post(self, request, "cab-1")
 
     self.json.assert_called_once_with({"error": "Invalid JSON"}, status_code=400)
+
+
+async def test_cabinet_medicines_post_unknown_cabinet_404():
+    storage = MagicMock()
+    storage.add_medicine = AsyncMock(side_effect=NotFoundError("Cabinet not found"))
+    request = make_request(storage=storage)
+    request.json = AsyncMock(return_value={"nombre": "X"})
+    self = MagicMock()
+
+    await CabinetMedicinesView.post(self, request, "nope")
+
+    self.json.assert_called_once_with({"error": "Cabinet not found"}, status_code=404)
+
+
+async def test_cabinet_medicines_get_lists_cabinet():
+    storage = MagicMock()
+    storage.get_cabinet.return_value = {"id": "c"}
+    storage.get_list.return_value = [{"id": "1"}]
+    request = make_request(storage=storage)
+    self = MagicMock()
+
+    await CabinetMedicinesView.get(self, request, "c")
+
+    storage.get_list.assert_called_once_with("c")
+    self.json.assert_called_once_with([{"id": "1"}])
+
+
+async def test_cabinet_medicines_get_unknown_404():
+    storage = MagicMock()
+    storage.get_cabinet.return_value = None
+    request = make_request(storage=storage)
+    self = MagicMock()
+
+    await CabinetMedicinesView.get(self, request, "nope")
+
+    self.json.assert_called_once_with({"error": "Not found"}, status_code=404)
+
+
+# --- Cabinets ---
+
+
+async def test_cabinets_get():
+    storage = MagicMock()
+    storage.get_cabinets.return_value = [{"id": "c", "name": "Kitchen"}]
+    request = make_request(storage=storage)
+    self = MagicMock()
+
+    await CabinetsView.get(self, request)
+
+    self.json.assert_called_once_with([{"id": "c", "name": "Kitchen"}])
+
+
+async def test_cabinets_post_created():
+    storage = MagicMock()
+    storage.add_cabinet = AsyncMock(return_value="c")
+    storage.get_cabinet.return_value = {"id": "c", "name": "Kitchen"}
+    request = make_request(storage=storage)
+    request.json = AsyncMock(return_value={"name": "Kitchen"})
+    self = MagicMock()
+
+    await CabinetsView.post(self, request)
+
+    self.json.assert_called_once_with({"id": "c", "name": "Kitchen"}, status_code=201)
+
+
+async def test_cabinets_post_validation_error_400():
+    storage = MagicMock()
+    storage.add_cabinet = AsyncMock(
+        side_effect=StorageError("Cabinet name is required")
+    )
+    request = make_request(storage=storage)
+    request.json = AsyncMock(return_value={})
+    self = MagicMock()
+
+    await CabinetsView.post(self, request)
+
+    self.json.assert_called_once_with(
+        {"error": "Cabinet name is required"}, status_code=400
+    )
+
+
+async def test_cabinets_post_non_object_body_400():
+    request = make_request(storage=MagicMock())
+    request.json = AsyncMock(return_value=["x"])
+    self = MagicMock()
+
+    await CabinetsView.post(self, request)
+
+    self.json.assert_called_once_with({"error": "Invalid JSON"}, status_code=400)
+
+
+async def test_cabinet_put_not_found():
+    storage = MagicMock()
+    storage.update_cabinet = AsyncMock(return_value=False)
+    request = make_request(storage=storage)
+    request.json = AsyncMock(return_value={"name": "X"})
+    self = MagicMock()
+
+    await CabinetView.put(self, request, "nope")
+
+    self.json.assert_called_once_with({"error": "Not found"}, status_code=404)
+
+
+async def test_cabinet_put_ok():
+    storage = MagicMock()
+    storage.update_cabinet = AsyncMock(return_value=True)
+    storage.get_cabinet.return_value = {"id": "c", "name": "X"}
+    request = make_request(storage=storage)
+    request.json = AsyncMock(return_value={"name": "X"})
+    self = MagicMock()
+
+    await CabinetView.put(self, request, "c")
+
+    self.json.assert_called_once_with({"id": "c", "name": "X"})
+
+
+async def test_cabinet_delete_with_move_to():
+    storage = MagicMock()
+    storage.delete_cabinet = AsyncMock()
+    request = make_request(storage=storage, query_params={"move_to": "other"})
+    self = MagicMock()
+
+    await CabinetView.delete(self, request, "c")
+
+    storage.delete_cabinet.assert_awaited_once_with("c", move_to="other")
+    self.json.assert_called_once_with({"ok": True})
+
+
+async def test_cabinet_delete_without_move_to():
+    storage = MagicMock()
+    storage.delete_cabinet = AsyncMock()
+    request = make_request(storage=storage)
+    self = MagicMock()
+
+    await CabinetView.delete(self, request, "c")
+
+    storage.delete_cabinet.assert_awaited_once_with("c", move_to=None)
+
+
+async def test_cabinet_delete_last_cabinet_400():
+    storage = MagicMock()
+    storage.delete_cabinet = AsyncMock(
+        side_effect=StorageError("Cannot delete the last cabinet")
+    )
+    request = make_request(storage=storage)
+    self = MagicMock()
+
+    await CabinetView.delete(self, request, "c")
+
+    self.json.assert_called_once_with(
+        {"error": "Cannot delete the last cabinet"}, status_code=400
+    )
+
+
+async def test_cabinet_delete_unknown_404():
+    storage = MagicMock()
+    storage.delete_cabinet = AsyncMock(side_effect=NotFoundError("Cabinet not found"))
+    request = make_request(storage=storage)
+    self = MagicMock()
+
+    await CabinetView.delete(self, request, "nope")
+
+    self.json.assert_called_once_with({"error": "Cabinet not found"}, status_code=404)
+
+
+async def test_cabinets_order_put():
+    storage = MagicMock()
+    storage.reorder_cabinets = AsyncMock()
+    storage.get_cabinets.return_value = [{"id": "b"}, {"id": "a"}]
+    request = make_request(storage=storage)
+    request.json = AsyncMock(return_value={"ids": ["b", "a"]})
+    self = MagicMock()
+
+    await CabinetsOrderView.put(self, request)
+
+    storage.reorder_cabinets.assert_awaited_once_with(["b", "a"])
+    self.json.assert_called_once_with([{"id": "b"}, {"id": "a"}])
+
+
+async def test_cabinets_order_put_invalid_400():
+    storage = MagicMock()
+    storage.reorder_cabinets = AsyncMock(side_effect=StorageError("bad ids"))
+    request = make_request(storage=storage)
+    request.json = AsyncMock(return_value={"ids": ["a"]})
+    self = MagicMock()
+
+    await CabinetsOrderView.put(self, request)
+
+    self.json.assert_called_once_with({"error": "bad ids"}, status_code=400)
+
+
+async def test_medicine_put_move_to_unknown_cabinet_404():
+    storage = MagicMock()
+    storage.update_medicine = AsyncMock(side_effect=NotFoundError("Cabinet not found"))
+    request = make_request(storage=storage)
+    request.json = AsyncMock(return_value={"cabinet_id": "nope"})
+    self = MagicMock()
+
+    await MedicineView.put(self, request, "m1")
+
+    self.json.assert_called_once_with({"error": "Cabinet not found"}, status_code=404)
 
 
 # --- MedicineView ---
