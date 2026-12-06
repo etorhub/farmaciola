@@ -2,6 +2,18 @@
 
 All notable changes to this project are documented in this file.
 
+## v1.0.0 (2026-12-06)
+
+### BREAKING CHANGE
+
+- POST /api/farmaciola/medicines is replaced by
+POST /api/farmaciola/cabinets/{cabinet_id}/medicines; GET
+/api/farmaciola/medicines now aggregates all cabinets.
+
+### Feat
+
+- support multiple cabinets (farmaciolas) (#74)
+
 ## v0.11.0 (2026-09-11)
 
 ### Feat
