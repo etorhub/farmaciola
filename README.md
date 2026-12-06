@@ -15,6 +15,7 @@ A Home Assistant custom integration that turns your instance into a smart medici
 - **CIMA medicine search** — look up any medicine registered with the Spanish Agency of Medicines (AEMPS) and import its name, manufacturer, and photo with one tap
 - **Expiry tracking** — set expiry dates and get automatic reminders during the expiry month
 - **Dashboard stats bar** — see at a glance how many medicines are OK, expiring soon, or already expired; click any card to filter the list
+- **Multiple cabinets (farmaciolas)** — keep separate medicine cabinets for different rooms or houses, switch between them with tabs, or view everything at once with **All**
 - **Persistent storage** — your medicine data is stored locally and survives restarts
 
 ---
@@ -61,6 +62,18 @@ Once installed, a **Farmaciola** entry appears in your Home Assistant sidebar.
 3. Or use the **Manual** tab to enter the name yourself.
 4. Set an expiry date if you want to receive alerts.
 5. Click **Save**.
+
+### Multiple cabinets
+
+Farmaciola supports several cabinets (rooms, houses…). On first start (or after upgrading) a default cabinet is created and all existing medicines are placed in it.
+
+- Use the tabs at the top of the panel to switch cabinets; **All** aggregates every cabinet (stats and search included) and tags each medicine with its cabinet.
+- **＋** creates a cabinet (name, `mdi:` icon, description, optional Home Assistant area); **✏️** edits the selected one; **⇅** reorders them.
+- Deleting a cabinet lets you move its medicines to another cabinet or delete them. The last cabinet cannot be deleted.
+- Change a medicine's **Cabinet** in its edit form to move it. Expiry reminders mention the cabinet name.
+- Lovelace card: shows the tabs by default; pin it to one cabinet with `farmaciola: <cabinet id>` in the card config (ids are returned by `GET /api/farmaciola/cabinets`).
+
+> **Breaking (REST API):** `POST /api/farmaciola/medicines` was replaced by `POST /api/farmaciola/cabinets/{cabinet_id}/medicines`; `GET /api/farmaciola/medicines` now returns medicines from all cabinets, each with a `cabinet_id`.
 
 ### Expiry alerts
 

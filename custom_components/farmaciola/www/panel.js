@@ -20,6 +20,24 @@ const CSS = `
   padding: 8px 16px; font-size: 1.125rem; color: var(--primary-text-color); outline: none;
 }
 .search:focus { border-color: var(--primary-color); }
+.cab-tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; align-items: center; }
+.cab-tab {
+  display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
+  background: var(--secondary-background-color); color: var(--primary-text-color);
+  border: 1.5px solid var(--divider-color); border-radius: 999px;
+  padding: 6px 14px; font-size: 1.0rem; font-weight: 600; white-space: nowrap;
+}
+.cab-tab.active { background: var(--primary-color); color: var(--text-primary-color); border-color: var(--primary-color); }
+.cab-tab ha-icon { --mdc-icon-size: 18px; }
+.cab-tool { cursor: pointer; font-size: 1.0rem; color: var(--secondary-text-color); padding: 4px 8px; border-radius: 8px; }
+.cab-tool:hover { color: var(--primary-color); }
+.cab-badge {
+  display: inline-block; font-size: 0.8rem; font-weight: 600; margin-left: 8px;
+  padding: 1px 8px; border-radius: 999px; vertical-align: middle;
+  background: color-mix(in srgb, var(--primary-color) 15%, transparent); color: var(--primary-color);
+}
+.reorder-row { display: flex; align-items: center; gap: 8px; padding: 6px 0; }
+.reorder-row span.name { flex: 1; }
 .btn-primary {
   background: var(--primary-color); color: var(--text-primary-color);
   border: none; border-radius: 999px; padding: 8px 16px;
@@ -163,6 +181,8 @@ class FarmaciolaPanel extends HTMLElement {
     super();
     this.attachShadow({ mode: "open" });
     this._medicines = [];
+    this._cabinets = [];
+    this._activeCabinet = this._readActiveCabinet();
     this._filter = "";
     this._statFilter = null; // null | "expiring" | "expired"
     this._formMode = "cima";
@@ -185,7 +205,198 @@ class FarmaciolaPanel extends HTMLElement {
 
   async _init() {
     this._renderShell();
+    await this._loadCabinets();
     await Promise.all([this._loadMedicines(), this._loadNotificationSettings()]);
+  }
+
+  _readActiveCabinet() {
+    try {
+      return window.localStorage.getItem("farmaciola_active_cabinet") || "all";
+    } catch {
+      return "all";
+    }
+  }
+
+  _setActiveCabinet(id) {
+    this._activeCabinet = id;
+    try {
+      window.localStorage.setItem("farmaciola_active_cabinet", id);
+    } catch { /* storage unavailable */ }
+    this._renderCabinets();
+    this._renderStats();
+    this._renderList();
+  }
+
+  _esc(v) {
+    return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  }
+
+  async _loadCabinets() {
+    try {
+      this._cabinets = await this._api("GET", "cabinets");
+    } catch {
+      this._cabinets = [];
+    }
+    if (this._activeCabinet !== "all" && !this._cabinets.some((c) => c.id === this._activeCabinet)) {
+      this._activeCabinet = "all";
+    }
+    this._renderCabinets();
+  }
+
+  _cabinetById(id) {
+    return this._cabinets.find((c) => c.id === id);
+  }
+
+  _scoped() {
+    if (this._activeCabinet === "all") return this._medicines;
+    return this._medicines.filter((m) => m.cabinet_id === this._activeCabinet);
+  }
+
+  _renderCabinets() {
+    const el = this.shadowRoot.getElementById("cabinets");
+    if (!el) return;
+    const tabs = [
+      `<div class="cab-tab${this._activeCabinet === "all" ? " active" : ""}" data-id="all">All</div>`,
+      ...this._cabinets.map(
+        (c) => `<div class="cab-tab${this._activeCabinet === c.id ? " active" : ""}" data-id="${this._esc(c.id)}" title="${this._esc(c.description)}"><ha-icon icon="${this._esc(c.icon)}"></ha-icon>${this._esc(c.name)}</div>`
+      ),
+    ];
+    const active = this._cabinetById(this._activeCabinet);
+    el.innerHTML = `<div class="cab-tabs">${tabs.join("")}
+      <span class="cab-tool" id="cabAdd" title="New cabinet">＋</span>
+      ${active ? `<span class="cab-tool" id="cabEdit" title="Edit cabinet">✏️</span>` : ""}
+      ${this._cabinets.length > 1 ? `<span class="cab-tool" id="cabOrder" title="Reorder cabinets">⇅</span>` : ""}
+    </div>`;
+    el.querySelectorAll(".cab-tab").forEach((t) =>
+      t.addEventListener("click", () => this._setActiveCabinet(t.dataset.id))
+    );
+    el.querySelector("#cabAdd")?.addEventListener("click", () => this._openCabinetForm(null));
+    el.querySelector("#cabEdit")?.addEventListener("click", () => this._openCabinetForm(active));
+    el.querySelector("#cabOrder")?.addEventListener("click", () => this._openReorder());
+  }
+
+  async _openCabinetForm(editing) {
+    const ov = this._ov();
+    ov.classList.remove("hidden");
+    let areas = [];
+    try {
+      areas = await this._hass.callWS({ type: "config/area_registry/list" });
+    } catch { /* areas optional */ }
+    const c = editing || { name: "", icon: "mdi:medical-bag", description: "", area_id: null };
+    ov.innerHTML = `
+      <div class="modal">
+        <div class="modal-header"><span class="modal-title">${editing ? "Edit cabinet" : "New cabinet"}</span><span class="close-btn" id="cls">✕</span></div>
+        <div class="form-group"><label class="form-label">Name *</label><input class="form-input" id="cName" type="text" maxlength="60" value="${this._esc(c.name)}" /></div>
+        <div class="form-group"><label class="form-label">Icon</label><input class="form-input" id="cIcon" type="text" placeholder="mdi:medical-bag" value="${this._esc(c.icon)}" /></div>
+        <div class="form-group"><label class="form-label">Location / description</label><input class="form-input" id="cDesc" type="text" value="${this._esc(c.description)}" /></div>
+        <div class="form-group"><label class="form-label">Area</label>
+          <select class="form-input" id="cArea"><option value="">—</option>${areas
+            .map((a) => `<option value="${this._esc(a.area_id)}"${a.area_id === c.area_id ? " selected" : ""}>${this._esc(a.name)}</option>`)
+            .join("")}</select></div>
+        <div class="modal-actions">
+          ${editing ? `<button class="btn-danger" id="cDel">🗑 Delete</button>` : ""}
+          <button class="btn-secondary" id="cCancel">Cancel</button>
+          <button class="btn-primary" id="cSave">Save</button>
+        </div>
+      </div>`;
+    ov.querySelector("#cls").addEventListener("click", () => this._closeModal());
+    ov.querySelector("#cCancel").addEventListener("click", () => this._closeModal());
+    ov.querySelector("#cDel")?.addEventListener("click", () => this._openDeleteCabinet(editing));
+    ov.querySelector("#cSave").addEventListener("click", async () => {
+      const body = {
+        name: ov.querySelector("#cName").value.trim(),
+        icon: ov.querySelector("#cIcon").value.trim() || "mdi:medical-bag",
+        description: ov.querySelector("#cDesc").value.trim(),
+        area_id: ov.querySelector("#cArea").value || null,
+      };
+      if (!body.name) {
+        alert("Name is required");
+        return;
+      }
+      try {
+        const saved = editing
+          ? await this._api("PUT", `cabinets/${editing.id}`, body)
+          : await this._api("POST", "cabinets", body);
+        this._closeModal();
+        await this._loadCabinets();
+        if (!editing) this._setActiveCabinet(saved.id);
+      } catch (err) {
+        alert(err?.body?.error || "Error saving cabinet.");
+      }
+    });
+  }
+
+  _openDeleteCabinet(cab) {
+    const ov = this._ov();
+    const others = this._cabinets.filter((c) => c.id !== cab.id);
+    const count = this._medicines.filter((m) => m.cabinet_id === cab.id).length;
+    if (!others.length) {
+      alert("You cannot delete the last cabinet.");
+      return;
+    }
+    ov.innerHTML = `
+      <div class="modal">
+        <div class="modal-header"><span class="modal-title">Delete “${this._esc(cab.name)}”</span><span class="close-btn" id="cls">✕</span></div>
+        <div class="settings-help">${count} medicine(s) in this cabinet. What should happen to them?</div>
+        <div class="form-group"><label class="form-label">Move medicines to</label>
+          <select class="form-input" id="dMove"><option value="">Delete them</option>${others
+            .map((c) => `<option value="${this._esc(c.id)}">${this._esc(c.name)}</option>`)
+            .join("")}</select></div>
+        <div class="modal-actions">
+          <button class="btn-secondary" id="dCancel">Cancel</button>
+          <button class="btn-danger" id="dOk">Delete cabinet</button>
+        </div>
+      </div>`;
+    ov.querySelector("#cls").addEventListener("click", () => this._closeModal());
+    ov.querySelector("#dCancel").addEventListener("click", () => this._closeModal());
+    ov.querySelector("#dOk").addEventListener("click", async () => {
+      const move = ov.querySelector("#dMove").value;
+      try {
+        await this._api("DELETE", `cabinets/${cab.id}${move ? `?move_to=${encodeURIComponent(move)}` : ""}`);
+        this._closeModal();
+        if (this._activeCabinet === cab.id) this._activeCabinet = "all";
+        await this._loadCabinets();
+        await this._loadMedicines();
+      } catch (err) {
+        alert(err?.body?.error || "Error deleting cabinet.");
+      }
+    });
+  }
+
+  _openReorder() {
+    const ov = this._ov();
+    ov.classList.remove("hidden");
+    const order = this._cabinets.map((c) => c.id);
+    const draw = () => {
+      ov.innerHTML = `
+        <div class="modal">
+          <div class="modal-header"><span class="modal-title">Reorder cabinets</span><span class="close-btn" id="cls">✕</span></div>
+          ${order
+            .map((id, i) => `<div class="reorder-row"><span class="name">${this._esc(this._cabinetById(id).name)}</span>
+              <button class="btn-secondary" data-up="${i}"${i === 0 ? " disabled" : ""}>↑</button>
+              <button class="btn-secondary" data-down="${i}"${i === order.length - 1 ? " disabled" : ""}>↓</button></div>`)
+            .join("")}
+          <div class="modal-actions"><button class="btn-secondary" id="rCancel">Cancel</button><button class="btn-primary" id="rSave">Save</button></div>
+        </div>`;
+      ov.querySelector("#cls").addEventListener("click", () => this._closeModal());
+      ov.querySelector("#rCancel").addEventListener("click", () => this._closeModal());
+      ov.querySelectorAll("[data-up]").forEach((b) => b.addEventListener("click", () => {
+        const i = +b.dataset.up; [order[i - 1], order[i]] = [order[i], order[i - 1]]; draw();
+      }));
+      ov.querySelectorAll("[data-down]").forEach((b) => b.addEventListener("click", () => {
+        const i = +b.dataset.down; [order[i + 1], order[i]] = [order[i], order[i + 1]]; draw();
+      }));
+      ov.querySelector("#rSave").addEventListener("click", async () => {
+        try {
+          this._cabinets = await this._api("PUT", "cabinets/order", { ids: order });
+          this._closeModal();
+          this._renderCabinets();
+        } catch (err) {
+          alert(err?.body?.error || "Error reordering cabinets.");
+        }
+      });
+    };
+    draw();
   }
 
   async _loadNotificationSettings() {
@@ -216,7 +427,7 @@ class FarmaciolaPanel extends HTMLElement {
   }
 
   _filtered() {
-    let meds = this._medicines;
+    let meds = this._scoped();
     if (this._statFilter === "expired") {
       meds = meds.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expired");
     } else if (this._statFilter === "expiring") {
@@ -290,6 +501,7 @@ class FarmaciolaPanel extends HTMLElement {
           <button class="btn-secondary" id="settingsBtn" title="Reminder settings">Reminders</button>
           <button class="btn-primary" id="addBtn">+ Add</button>
         </div>
+        <div id="cabinets"></div>
         <div id="stats"></div>
         <div id="list"></div>
         <div id="modal-overlay" class="hidden"></div>
@@ -321,9 +533,10 @@ class FarmaciolaPanel extends HTMLElement {
   _renderStats() {
     const el = this.shadowRoot.getElementById("stats");
     if (!el) return;
-    const total = this._medicines.length;
-    const expired = this._medicines.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expired").length;
-    const expiring = this._medicines.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expiring").length;
+    const scoped = this._scoped();
+    const total = scoped.length;
+    const expired = scoped.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expired").length;
+    const expiring = scoped.filter((m) => this._expiryStatus(m.fecha_caducidad) === "expiring").length;
     const sf = this._statFilter;
     el.innerHTML = `
       <div class="stats-bar">
@@ -352,7 +565,7 @@ class FarmaciolaPanel extends HTMLElement {
       ? "Expired medicines"
       : this._statFilter === "expiring"
         ? "Expiring soon (≤ 30 days)"
-        : this._medicines.length ? "All medicines" : "";
+        : this._scoped().length ? "All medicines" : "";
     const labelHtml = sectionLabel ? `<div class="section-label">${sectionLabel}</div>` : "";
     if (!meds.length) {
       list.innerHTML = labelHtml + `<div class="empty">No medicines found. <span class="link" id="addLink">Add your first one.</span></div>`;
@@ -367,7 +580,7 @@ class FarmaciolaPanel extends HTMLElement {
       <div class="med-row" data-id="${m.id}">
         ${this._thumbHtml(m)}
         <div class="med-info">
-          <div class="med-name">${m.nombre || "—"}</div>
+          <div class="med-name">${m.nombre || "—"}${this._activeCabinet === "all" && this._cabinetById(m.cabinet_id) ? `<span class="cab-badge">${this._esc(this._cabinetById(m.cabinet_id).name)}</span>` : ""}</div>
           <div class="med-sub">${[m.dosis, m.laboratorio].filter(Boolean).join(" · ") || "—"}</div>
         </div>
         <div class="med-expiry" style="color:${m.no_caduca ? 'var(--secondary-text-color)' : this._expiryColor(m.fecha_caducidad)}">${m.no_caduca ? 'Sin caducidad' : this._expiryText(m.fecha_caducidad)}</div>
@@ -410,6 +623,7 @@ class FarmaciolaPanel extends HTMLElement {
           <div class="d-row"><span>Active ingredients</span><span>${(med.principios_activos || []).join(", ") || "—"}</span></div>
           <div class="d-row"><span>Lab</span><span>${med.laboratorio || "—"}</span></div>
           <div class="d-row"><span>Expiry</span><span style="color:${med.no_caduca ? 'var(--secondary-text-color)' : this._expiryColor(med.fecha_caducidad)}">${med.no_caduca ? 'Sin caducidad' : (med.fecha_caducidad ? new Date(med.fecha_caducidad).toLocaleDateString("es-ES", { month: "long", year: "numeric" }) : "—")}</span></div>
+          <div class="d-row"><span>Cabinet</span><span>${this._esc(this._cabinetById(med.cabinet_id)?.name || "—")}</span></div>
           <div class="d-row"><span>Notes</span><span>${med.notas || "—"}</span></div>
         </div>
         <div class="modal-actions">
@@ -580,6 +794,12 @@ class FarmaciolaPanel extends HTMLElement {
     this._renderForm(med);
   }
 
+  _formCabinetId() {
+    if (this._form.cabinet_id && this._cabinetById(this._form.cabinet_id)) return this._form.cabinet_id;
+    if (this._activeCabinet !== "all") return this._activeCabinet;
+    return this._cabinets[0]?.id;
+  }
+
   _renderForm(editing) {
     const isEdit = editing !== null;
     const ov = this._ov();
@@ -630,6 +850,9 @@ class FarmaciolaPanel extends HTMLElement {
         }
         <div class="form-group" id="expiryRow"${this._form.no_caduca ? ' style="display:none"' : ''}><label class="form-label">Expiry date *</label><input class="form-input" id="expiry" type="month" value="${this._form.fecha_caducidad ? this._form.fecha_caducidad.substring(0, 7) : ""}" /></div>
         <div class="form-group"><label style="display:flex;align-items:center;gap:8px;cursor:pointer;font-size: 1.125rem"><input type="checkbox" id="noCaduca"${this._form.no_caduca ? ' checked' : ''}> Sin fecha de caducidad</label></div>
+        <div class="form-group"><label class="form-label">Cabinet</label><select class="form-input" id="mCab">${this._cabinets
+          .map((c) => `<option value="${this._esc(c.id)}"${c.id === this._formCabinetId() ? " selected" : ""}>${this._esc(c.name)}</option>`)
+          .join("")}</select></div>
         <div class="form-group"><label class="form-label">Notes</label><input class="form-input" id="notes" type="text" placeholder="Optional..." value="${this._form.notas || ""}" /></div>
         <div class="modal-actions">
           <button class="btn-secondary" id="cancelBtn">Cancel</button>
@@ -692,6 +915,9 @@ class FarmaciolaPanel extends HTMLElement {
     const expiryRow = ov.querySelector("#expiryRow");
     noCaducaEl?.addEventListener("change", () => {
       expiryRow.style.display = noCaducaEl.checked ? "none" : "";
+    });
+    ov.querySelector("#mCab")?.addEventListener("change", (e) => {
+      this._form.cabinet_id = e.target.value;
     });
     ov.querySelector("#saveBtn").addEventListener("click", () =>
       this._save(editing)
@@ -757,6 +983,7 @@ class FarmaciolaPanel extends HTMLElement {
       return;
     }
     const fecha_caducidad = noCaduca ? null : expiryVal + "-01";
+    const cabinet_id = ov.querySelector("#mCab")?.value || this._formCabinetId();
     const notas = ov.querySelector("#notes")?.value || "";
     let body;
     if (this._formMode === "cima") {
@@ -764,7 +991,7 @@ class FarmaciolaPanel extends HTMLElement {
         alert("Please select a medicine from CIMA");
         return;
       }
-      body = { ...this._form, fecha_caducidad, no_caduca: noCaduca, notas };
+      body = { ...this._form, fecha_caducidad, no_caduca: noCaduca, notas, cabinet_id };
     } else {
       const nombre = ov.querySelector("#mName")?.value?.trim();
       if (!nombre) {
@@ -779,6 +1006,7 @@ class FarmaciolaPanel extends HTMLElement {
         fecha_caducidad,
         no_caduca: noCaduca,
         notas,
+        cabinet_id,
       };
       const file = ov.querySelector("#mPhoto")?.files?.[0];
       if (file) body.foto_manual = await this._toBase64(file);
@@ -787,7 +1015,7 @@ class FarmaciolaPanel extends HTMLElement {
       if (editing) {
         await this._api("PUT", `medicines/${editing.id}`, body);
       } else {
-        await this._api("POST", "medicines", body);
+        await this._api("POST", `cabinets/${cabinet_id}/medicines`, body);
       }
       this._closeModal();
       await this._loadMedicines();

@@ -323,3 +323,35 @@ async def test_async_setup_scheduler_initial_tick_exception():
         unsub = await async_setup_scheduler(hass, storage, settings_store)
 
     assert unsub is mock_unsub
+
+
+async def test_message_includes_cabinet_name():
+    hass = make_hass()
+    storage = MagicMock()
+    med = make_medicine(_month_offset(0))
+    med["cabinet_id"] = "c1"
+    storage.get_all.return_value = [med]
+    storage.get_cabinet.return_value = {"id": "c1", "name": "Beach house"}
+    storage.mark_notified = AsyncMock()
+
+    await check_expiry_and_notify(hass, storage, default_settings())
+
+    storage.get_cabinet.assert_called_with("c1")
+    messages = [c.args[2]["message"] for c in hass.services.async_call.call_args_list]
+    assert messages and all("Beach house" in m for m in messages)
+
+
+async def test_notifies_medicines_from_multiple_cabinets():
+    hass = make_hass()
+    storage = MagicMock()
+    m1 = make_medicine(_month_offset(0), med_id="m1")
+    m1["cabinet_id"] = "c1"
+    m2 = make_medicine(_month_offset(-1), med_id="m2")
+    m2["cabinet_id"] = "c2"
+    storage.get_all.return_value = [m1, m2]
+    storage.get_cabinet.side_effect = lambda cid: {"id": cid, "name": f"Cab {cid}"}
+    storage.mark_notified = AsyncMock()
+
+    await check_expiry_and_notify(hass, storage, default_settings())
+
+    assert storage.mark_notified.await_count == 2

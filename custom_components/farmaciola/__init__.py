@@ -12,6 +12,10 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers import config_validation as cv
 
 from .api import (
+    CabinetMedicinesView,
+    CabinetsOrderView,
+    CabinetsView,
+    CabinetView,
     CimaDetailView,
     CimaSearchView,
     MedicineView,
@@ -64,6 +68,10 @@ async def _async_register_http(hass: HomeAssistant) -> None:
     if hass.data.get(_HTTP_REGISTERED_KEY):
         return
 
+    hass.http.register_view(CabinetsView())
+    hass.http.register_view(CabinetsOrderView())
+    hass.http.register_view(CabinetView())
+    hass.http.register_view(CabinetMedicinesView())
     hass.http.register_view(MedicinesView())
     hass.http.register_view(MedicineView())
     hass.http.register_view(CimaSearchView())

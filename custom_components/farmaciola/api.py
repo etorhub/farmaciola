@@ -2,6 +2,7 @@ from homeassistant.components.http import HomeAssistantView
 
 from .const import DOMAIN
 from .notification_settings import get_available_notify_services
+from .storage import NotFoundError, StorageError
 
 
 def _validate_notification_settings(hass, body: dict) -> str | None:
@@ -82,14 +83,19 @@ class NotificationSettingsView(HomeAssistantView):
         return self.json(_settings_response(hass, settings_store))
 
 
-class MedicinesView(HomeAssistantView):
-    url = "/api/farmaciola/medicines"
-    name = "api:farmaciola:medicines"
+def _storage_error_response(view, err: StorageError):
+    status = 404 if isinstance(err, NotFoundError) else 400
+    return view.json({"error": str(err)}, status_code=status)
+
+
+class CabinetsView(HomeAssistantView):
+    url = "/api/farmaciola/cabinets"
+    name = "api:farmaciola:cabinets"
     requires_auth = True
 
     async def get(self, request):
         storage = request.app["hass"].data[DOMAIN]["storage"]
-        return self.json(storage.get_list())
+        return self.json(storage.get_cabinets())
 
     async def post(self, request):
         storage = request.app["hass"].data[DOMAIN]["storage"]
@@ -97,9 +103,109 @@ class MedicinesView(HomeAssistantView):
             data = await request.json()
         except Exception:
             return self.json({"error": "Invalid JSON"}, status_code=400)
+        if not isinstance(data, dict):
+            return self.json({"error": "Invalid JSON"}, status_code=400)
+        try:
+            cabinet_id = await storage.add_cabinet(data)
+        except StorageError as err:
+            return _storage_error_response(self, err)
+        return self.json(storage.get_cabinet(cabinet_id), status_code=201)
 
-        medicine_id = await storage.add_medicine(data)
+
+class CabinetsOrderView(HomeAssistantView):
+    url = "/api/farmaciola/cabinets/order"
+    name = "api:farmaciola:cabinets:order"
+    requires_auth = True
+
+    async def put(self, request):
+        storage = request.app["hass"].data[DOMAIN]["storage"]
+        try:
+            body = await request.json()
+        except Exception:
+            return self.json({"error": "Invalid JSON"}, status_code=400)
+        ids = body.get("ids") if isinstance(body, dict) else None
+        try:
+            await storage.reorder_cabinets(ids)
+        except StorageError as err:
+            return _storage_error_response(self, err)
+        return self.json(storage.get_cabinets())
+
+
+class CabinetView(HomeAssistantView):
+    url = "/api/farmaciola/cabinets/{cabinet_id}"
+    name = "api:farmaciola:cabinet"
+    requires_auth = True
+
+    async def get(self, request, cabinet_id):
+        storage = request.app["hass"].data[DOMAIN]["storage"]
+        cabinet = storage.get_cabinet(cabinet_id)
+        if cabinet is None:
+            return self.json({"error": "Not found"}, status_code=404)
+        return self.json(cabinet)
+
+    async def put(self, request, cabinet_id):
+        storage = request.app["hass"].data[DOMAIN]["storage"]
+        try:
+            data = await request.json()
+        except Exception:
+            return self.json({"error": "Invalid JSON"}, status_code=400)
+        if not isinstance(data, dict):
+            return self.json({"error": "Invalid JSON"}, status_code=400)
+        try:
+            found = await storage.update_cabinet(cabinet_id, data)
+        except StorageError as err:
+            return _storage_error_response(self, err)
+        if not found:
+            return self.json({"error": "Not found"}, status_code=404)
+        return self.json(storage.get_cabinet(cabinet_id))
+
+    async def delete(self, request, cabinet_id):
+        """Delete a cabinet. ``?move_to=<id>`` moves its medicines; otherwise they are deleted."""
+        storage = request.app["hass"].data[DOMAIN]["storage"]
+        move_to = request.query.get("move_to") or None
+        try:
+            await storage.delete_cabinet(cabinet_id, move_to=move_to)
+        except StorageError as err:
+            return _storage_error_response(self, err)
+        return self.json({"ok": True})
+
+
+class CabinetMedicinesView(HomeAssistantView):
+    url = "/api/farmaciola/cabinets/{cabinet_id}/medicines"
+    name = "api:farmaciola:cabinet:medicines"
+    requires_auth = True
+
+    async def get(self, request, cabinet_id):
+        storage = request.app["hass"].data[DOMAIN]["storage"]
+        if storage.get_cabinet(cabinet_id) is None:
+            return self.json({"error": "Not found"}, status_code=404)
+        return self.json(storage.get_list(cabinet_id))
+
+    async def post(self, request, cabinet_id):
+        storage = request.app["hass"].data[DOMAIN]["storage"]
+        try:
+            data = await request.json()
+        except Exception:
+            return self.json({"error": "Invalid JSON"}, status_code=400)
+        if not isinstance(data, dict):
+            return self.json({"error": "Invalid JSON"}, status_code=400)
+        try:
+            medicine_id = await storage.add_medicine(data, cabinet_id=cabinet_id)
+        except StorageError as err:
+            return _storage_error_response(self, err)
         return self.json(storage.get_by_id(medicine_id), status_code=201)
+
+
+class MedicinesView(HomeAssistantView):
+    """Read-only aggregate of every medicine across all cabinets ("All" view)."""
+
+    url = "/api/farmaciola/medicines"
+    name = "api:farmaciola:medicines"
+    requires_auth = True
+
+    async def get(self, request):
+        storage = request.app["hass"].data[DOMAIN]["storage"]
+        return self.json(storage.get_list())
 
 
 class MedicineView(HomeAssistantView):
@@ -120,7 +226,11 @@ class MedicineView(HomeAssistantView):
             data = await request.json()
         except Exception:
             return self.json({"error": "Invalid JSON"}, status_code=400)
-        if not await storage.update_medicine(medicine_id, data):
+        try:
+            updated = await storage.update_medicine(medicine_id, data)
+        except StorageError as err:
+            return _storage_error_response(self, err)
+        if not updated:
             return self.json({"error": "Not found"}, status_code=404)
         return self.json(storage.get_by_id(medicine_id))
 

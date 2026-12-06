@@ -38,7 +38,12 @@ async def check_expiry_and_notify(hass: HomeAssistant, storage, settings: dict) 
 
         nombre = medicine.get("nombre", "Unknown medicine")
         expiry_str = expiry.strftime("%m/%Y")
-        message = f"⚠ {nombre} expires {expiry_str}. Check your medicine cabinet."
+        cabinet = storage.get_cabinet(medicine.get("cabinet_id"))
+        cabinet_name = cabinet.get("name") if isinstance(cabinet, dict) else None
+        location = f" ({cabinet_name})" if cabinet_name else ""
+        message = (
+            f"⚠ {nombre} expires {expiry_str}. Check your medicine cabinet{location}."
+        )
         title = "Medicine expiring soon"
         mobile_title = "⚠ Medicine expiring soon"
         sent = False
