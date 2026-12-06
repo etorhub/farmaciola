@@ -1,3 +1,16 @@
+const CABINET_ICONS = [
+  "mdi:medical-bag", "mdi:pill", "mdi:hospital-box", "mdi:hospital", "mdi:needle",
+  "mdi:bandage", "mdi:thermometer", "mdi:stethoscope", "mdi:heart-pulse", "mdi:first-aid",
+  "mdi:home", "mdi:home-heart", "mdi:home-variant", "mdi:office-building", "mdi:domain",
+  "mdi:beach", "mdi:palm-tree", "mdi:tent", "mdi:caravan", "mdi:ski", "mdi:sail-boat",
+  "mdi:bed", "mdi:bed-double", "mdi:sofa", "mdi:bathtub", "mdi:shower", "mdi:toilet",
+  "mdi:silverware-fork-knife", "mdi:fridge", "mdi:countertop", "mdi:cupboard", "mdi:desk",
+  "mdi:car", "mdi:bag-personal", "mdi:bag-suitcase", "mdi:briefcase", "mdi:van-utility",
+  "mdi:baby-face", "mdi:baby-carriage", "mdi:human-child", "mdi:account-group", "mdi:human-cane",
+  "mdi:paw", "mdi:dog", "mdi:cat", "mdi:snowflake", "mdi:garage", "mdi:stairs",
+  "mdi:package-variant", "mdi:archive", "mdi:treasure-chest", "mdi:key", "mdi:lock",
+];
+
 const CSS = `
 :host {
   display: block;
@@ -20,6 +33,10 @@ const CSS = `
   padding: 8px 16px; font-size: 1.125rem; color: var(--primary-text-color); outline: none;
 }
 .search:focus { border-color: var(--primary-color); }
+.icon-field { display: flex; align-items: center; gap: 10px; }
+.icon-field .form-input { flex: 1; }
+.icon-field ha-icon { --mdc-icon-size: 28px; color: var(--primary-color); }
+.icon-field ha-icon-picker { flex: 1; }
 .cab-tabs { display: flex; gap: 8px; margin-bottom: 14px; flex-wrap: wrap; align-items: center; }
 .cab-tab {
   display: inline-flex; align-items: center; gap: 6px; cursor: pointer;
@@ -283,11 +300,24 @@ class FarmaciolaPanel extends HTMLElement {
       areas = await this._hass.callWS({ type: "config/area_registry/list" });
     } catch { /* areas optional */ }
     const c = editing || { name: "", icon: "mdi:medical-bag", description: "", area_id: null };
+    // Prefer HA's native icon picker (full mdi search); it is lazy-loaded, so give it a moment.
+    if (!customElements.get("ha-icon-picker")) {
+      await Promise.race([
+        customElements.whenDefined("ha-icon-picker"),
+        new Promise((r) => setTimeout(r, 400)),
+      ]);
+    }
+    const nativePicker = Boolean(customElements.get("ha-icon-picker"));
+    const iconField = nativePicker
+      ? `<ha-icon-picker id="cIcon"></ha-icon-picker>`
+      : `<ha-icon id="cIconPreview" icon="${this._esc(c.icon)}"></ha-icon>
+         <input class="form-input" id="cIcon" type="text" list="mdiIcons" autocomplete="off" placeholder="mdi:medical-bag" value="${this._esc(c.icon)}" />
+         <datalist id="mdiIcons">${CABINET_ICONS.map((i) => `<option value="${i}"></option>`).join("")}</datalist>`;
     ov.innerHTML = `
       <div class="modal">
         <div class="modal-header"><span class="modal-title">${editing ? "Edit cabinet" : "New cabinet"}</span><span class="close-btn" id="cls">✕</span></div>
         <div class="form-group"><label class="form-label">Name *</label><input class="form-input" id="cName" type="text" maxlength="60" value="${this._esc(c.name)}" /></div>
-        <div class="form-group"><label class="form-label">Icon</label><input class="form-input" id="cIcon" type="text" placeholder="mdi:medical-bag" value="${this._esc(c.icon)}" /></div>
+        <div class="form-group"><label class="form-label">Icon</label><div class="icon-field">${iconField}</div></div>
         <div class="form-group"><label class="form-label">Location / description</label><input class="form-input" id="cDesc" type="text" value="${this._esc(c.description)}" /></div>
         <div class="form-group"><label class="form-label">Area</label>
           <select class="form-input" id="cArea"><option value="">—</option>${areas
@@ -299,18 +329,32 @@ class FarmaciolaPanel extends HTMLElement {
           <button class="btn-primary" id="cSave">Save</button>
         </div>
       </div>`;
+    const iconEl = ov.querySelector("#cIcon");
+    if (nativePicker) {
+      iconEl.hass = this._hass;
+      iconEl.label = "Icon";
+      iconEl.value = c.icon;
+    } else {
+      iconEl.addEventListener("input", () => {
+        ov.querySelector("#cIconPreview")?.setAttribute("icon", iconEl.value.trim());
+      });
+    }
     ov.querySelector("#cls").addEventListener("click", () => this._closeModal());
     ov.querySelector("#cCancel").addEventListener("click", () => this._closeModal());
     ov.querySelector("#cDel")?.addEventListener("click", () => this._openDeleteCabinet(editing));
     ov.querySelector("#cSave").addEventListener("click", async () => {
       const body = {
         name: ov.querySelector("#cName").value.trim(),
-        icon: ov.querySelector("#cIcon").value.trim() || "mdi:medical-bag",
+        icon: (iconEl.value || "").trim() || "mdi:medical-bag",
         description: ov.querySelector("#cDesc").value.trim(),
         area_id: ov.querySelector("#cArea").value || null,
       };
       if (!body.name) {
         alert("Name is required");
+        return;
+      }
+      if (!body.icon.startsWith("mdi:")) {
+        alert("Icon must be an mdi: icon, e.g. mdi:medical-bag");
         return;
       }
       try {
