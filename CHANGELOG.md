@@ -2,6 +2,12 @@
 
 All notable changes to this project are documented in this file.
 
+## v1.0.1 (2026-12-06)
+
+### Fix
+
+- **panel**: use icon picker with autocomplete in cabinet form (#75)
+
 ## v1.0.0 (2026-12-06)
 
 ### BREAKING CHANGE
